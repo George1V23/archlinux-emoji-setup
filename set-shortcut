@@ -106,15 +106,18 @@ def set_g_key():
     with open(path, "w") as file:
         json.dump(config, file, indent=2)
 
+    drop_ins = ".config/systemd/user/g910-gkeys.service.d"
+    files = [("graphical-session.conf", drop_ins)]
     product_ids = [open(file).read().strip() for file in glob.glob("/sys/bus/usb/devices/*/idProduct")]
     if "c32b" in product_ids:  # Orion Spark: see g910/spark-fix.py
-        for name, folder in (("spark-fix.py", ".local/lib/g910-gkeys"),
-                             ("spark-fix.conf", ".config/systemd/user/g910-gkeys.service.d")):
-            os.makedirs(f"{HOME}/{folder}", exist_ok=True)
-            shutil.copy(f"{HERE}/g910/{name}", f"{HOME}/{folder}/{name}")
+        files += [("spark-fix.py", ".local/lib/g910-gkeys"), ("spark-fix.conf", drop_ins)]
+    for name, folder in files:
+        os.makedirs(f"{HOME}/{folder}", exist_ok=True)
+        shutil.copy(f"{HERE}/g910/{name}", f"{HOME}/{folder}/{name}")
 
     # g910-gkeys only reads its config at startup, whatever its log says
-    for command in (["daemon-reload"], ["enable", "g910-gkeys"], ["restart", "g910-gkeys"]):
+    for command in (["daemon-reload"], ["disable", "g910-gkeys"],  # drops upstream's default.target
+                    ["add-wants", "graphical-session.target", "g910-gkeys.service"], ["restart", "g910-gkeys"]):
         subprocess.run(["systemctl", "--user", *command], check=True)
     time.sleep(2)
     subprocess.run(["systemctl", "--user", "is-active", "--quiet", "g910-gkeys"], check=True)

@@ -43,7 +43,8 @@ Type `@` to search by group, such as `@animals`.
 If a G910 is connected, the installer offers to use one of its G-keys, through
 [g910-gkeys](https://github.com/JSubelj/g910-gkey-macro-support) (AUR `g910-gkeys-git`). For the Orion Spark
 (`046d:c32b`) it also installs `g910/spark-fix.py`, because g910-gkeys 0.4.2 never turns off the Spark's F-key mode and
-G1 to G9 keep acting as F1 to F9. To change the G-key later, run `./set-shortcut --g910`.
+G1 to G9 keep acting as F1 to F9. It also makes the g910-gkeys service start after the desktop, because it otherwise
+starts too early in the login to open any window. To change the G-key later, run `./set-shortcut --g910`.
 
 ## Good to know
 
