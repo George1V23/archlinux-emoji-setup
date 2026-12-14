@@ -73,7 +73,9 @@ def set_kde_shortcut():
     print("Examples: Meta+Shift+E, Ctrl+Alt+J, Meta+F9, Pause (Meta is the Windows key)")
     text, keys = ask(f"Shortcut key for the emoji picker [{DEFAULT}]: ", free_shortcut)
     accel("doRegister", "(as)", ACTION)
-    accel("setForeignShortcutKeys", "(asa(ai))", ACTION, [(keys,)])
+    # flags SetPresent | NoAutoloading: use this key and activate it now. setForeignShortcutKeys only stores it,
+    # so the key would do nothing until the next login.
+    accel("setShortcutKeys", "(asa(ai)u)", ACTION, [(keys,)], 2 | 4)
     if [k[0] for k in accel("shortcutKeys", "(as)", ACTION)[0]] != [keys]:
         sys.exit("KDE did not accept the shortcut. Set it in System Settings > Shortcuts > Emoji Picker.")
     print(f"Done: press {text} to open the emoji picker.")
