@@ -69,3 +69,7 @@ If you used a G-key, also remove its entry from `~/.config/g910-gkeys/config.jso
 ## Test
 
 `python test_set_shortcut.py` checks how shortcut names are read.
+
+## License
+
+[MIT](LICENSE)
