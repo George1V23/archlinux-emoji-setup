@@ -1,0 +1,71 @@
+# Arch Linux emoji picker for KDE Plasma (Wayland)
+
+Press a shortcut, pick an emoji, and it is typed where your text cursor is. Built on
+[rofi](https://github.com/davatorium/rofi) and the emoji list from
+[rofi-emoji](https://github.com/Mange/rofi-emoji).
+
+## Install
+
+You need Arch Linux (or a derivative with `pacman`) and a running KDE Plasma Wayland session.
+After a system update, log out and back in first.
+
+```bash
+git clone https://github.com/George1V23/archlinux-emoji-setup.git
+cd archlinux-emoji-setup
+./install.sh
+```
+
+The installer:
+
+1. installs what is missing: `rofi`, `rofi-emoji`, `wl-clipboard`, `python-gobject`, `noto-fonts-emoji`, and
+   `python-uinput` from the AUR (with `paru`, `yay`, or plain `makepkg`);
+2. gives the logged-in user access to `/dev/uinput` if needed;
+3. copies the picker to `~/.local/bin/emoji-picker` and adds it to the app menu;
+4. asks which shortcut key opens it, and refuses a key that is already in use.
+
+To change the key later, run `./set-shortcut`, or use System Settings > Shortcuts > Emoji Picker.
+
+## Use
+
+| Action | Result |
+|---|---|
+| Right click | Types the emoji, the picker stays open |
+| Double left click | Types the emoji and closes the picker |
+| Left click | Highlights the emoji |
+| Enter | Types the highlighted emoji and closes the picker |
+| Alt+F4, the shortcut again, or a click outside | Closes the picker |
+
+Your app keeps the keyboard when the picker opens, so its text cursor stays visible. **Click the picker to search.**
+Type `@` to search by group, such as `@animals`.
+
+## Logitech G910 G-keys
+
+If a G910 is connected, the installer offers to use one of its G-keys, through
+[g910-gkeys](https://github.com/JSubelj/g910-gkey-macro-support) (AUR `g910-gkeys-git`). For the Orion Spark
+(`046d:c32b`) it also installs `g910/spark-fix.py`, because g910-gkeys 0.4.2 never turns off the Spark's F-key mode and
+G1 to G9 keep acting as F1 to F9. To change the G-key later, run `./set-shortcut --g910`.
+
+## Good to know
+
+- **Security:** access to `/dev/uinput` lets any program you run simulate key presses.
+- The picker pastes with Shift+Insert, so each emoji replaces what was on your clipboard. If an app ignores
+  Shift+Insert, paste with Ctrl+V.
+- While the picker is open, Alt+F4 closes the picker instead of your app. If the picker is force-killed and Alt+F4 stops
+  closing windows, open and close the picker once to restore it.
+- If an emoji sometimes does not appear, raise the `time.sleep` values in `emoji-picker`.
+
+## Uninstall
+
+Remove the shortcut in System Settings > Shortcuts > Emoji Picker, then:
+
+```bash
+rm ~/.local/bin/emoji-picker ~/.local/share/applications/emoji-picker.desktop
+sudo rm -f /etc/udev/rules.d/60-emoji-picker.rules /etc/modules-load.d/emoji-picker.conf
+```
+
+If you used a G-key, also remove its entry from `~/.config/g910-gkeys/config.json` and run
+`systemctl --user restart g910-gkeys`.
+
+## Test
+
+`python test_set_shortcut.py` checks how shortcut names are read.

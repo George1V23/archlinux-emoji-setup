@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Emoji Picker
+Comment=Pick an emoji and paste it at the text cursor
+Exec=@HOME@/.local/bin/emoji-picker
+Icon=face-smile
+Categories=Utility;
+StartupNotify=false

@@ -1,0 +1,166 @@
+#!/usr/bin/python -I
+"""Toggle a rofi emoji picker that pastes at the text cursor (KDE Wayland).
+
+Right click pastes and keeps the picker open, Enter or double click pastes and closes it.
+The app keeps keyboard focus, so its caret stays visible; click the picker to type in its search box.
+rofi also runs this file as its script mode (ROFI_RETV is set then) to list emojis and report picks.
+KWin lacks the virtual-keyboard protocol wtype needs, so paste with Shift+Insert through uinput.
+"""
+import fcntl
+import os
+import signal
+import subprocess
+import tempfile
+import time
+from html import escape
+
+# ROFI_RETV values, see the bindings passed to rofi
+LEFT_CLICK = "1"
+RIGHT_CLICK = "10"
+ENTER = "11"
+
+
+def rofi_script(retv):
+    if retv != "0" and os.environ.get("ROFI_INFO"):
+        with open(os.environ["EMOJI_PIPE"], "w") as pipe:
+            pipe.write(f"{retv} {os.environ['ROFI_INFO']}\n")
+    if retv == ENTER:
+        return  # no rows: rofi closes
+    for option in ("use-hot-keys", "no-custom", "markup-rows", "keep-selection", "keep-filter"):
+        print(f"\0{option}\x1ftrue")
+    with open("/usr/share/rofi-emoji/all_emojis.txt") as emojis:
+        for line in emojis:
+            emoji, group, subgroup, name, keywords = map(escape, line.rstrip("\n").split("\t"))
+            print(f"{emoji} <b>{name.capitalize()}</b> <small>({keywords})</small>"
+                  f"\0info\x1f{emoji}\x1fmeta\x1f@{group} #{subgroup}")
+
+
+# Reports every focus change, so we know which window to paste into and which one is rofi.
+# While the app has focus Alt+F4 must close the picker, not the app.
+KWIN_SCRIPT = """
+function report(w) {
+    if (w) callDBus("%s", "/", "emoji.Picker", "Focused", String(w.internalId), w.resourceClass == "rofi");
+}
+workspace.windowActivated.connect(report);
+report(workspace.activeWindow);
+registerShortcut("%s", "Close the emoji picker", "Alt+F4", () => callDBus("%s", "/", "emoji.Picker", "Close"));
+"""
+CLOSE_PICKER = "Emoji Picker Close"
+CLOSE_WINDOW = ["kwin", "Window Close", "KWin", "Close Window"]
+DBUS_XML = """<node><interface name="emoji.Picker"><method name="Focused">
+<arg type="s" direction="in"/><arg type="b" direction="in"/></method><method name="Close"/></interface></node>"""
+
+
+def main():
+    if subprocess.run(["pkill", "-f", "^rofi -modi emoji"]).returncode == 0:
+        return
+
+    # A second instance would save and restore the Alt+F4 shortcut while the first has it changed.
+    lock = open(os.path.join(os.environ["XDG_RUNTIME_DIR"], "emoji-picker.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return
+
+    import uinput
+    from gi.repository import Gio, GLib, GLibUnix
+
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    loop = GLib.MainLoop()
+    windows = {}  # is_rofi -> KWin window id
+
+    def kwin(path, interface, method, signature=None, *args):
+        params = GLib.Variant(signature, args) if signature else None
+        return bus.call_sync("org.kde.KWin", path, interface, method, params, None, 0, 2000).unpack()
+
+    def shortcuts(method, signature, *args):
+        return bus.call_sync("org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel", method,
+                             GLib.Variant(signature, args), None, 0, 2000).unpack()
+
+    def on_call(_bus, _sender, _path, _interface, method, params, invocation):
+        invocation.return_value(None)
+        if method == "Close":
+            rofi.terminate()
+            return
+        window, is_rofi = params.unpack()
+        just_opened = is_rofi and True not in windows
+        windows[is_rofi] = window
+        if just_opened:
+            focus_app()
+
+    def focus_app():
+        if False in windows:
+            kwin("/WindowsRunner", "org.kde.krunner1", "Run", "(ss)", "0_" + windows[False], "")
+
+    def paste(emoji):
+        # Shift+Insert pastes the clipboard in most apps but the primary selection in some terminals: set both.
+        for command in (["wl-copy"], ["wl-copy", "--primary"]):
+            subprocess.run(command, input=emoji, text=True, check=True)
+        focus_app()
+        time.sleep(0.15)  # shortcut: fixed wait for the focus change, raise it if pastes get lost
+        keyboard.emit_combo([uinput.KEY_LEFTSHIFT, uinput.KEY_INSERT])
+        time.sleep(0.15)  # let the app read the clipboard before the next pick replaces it
+
+    def on_pick(fd, _condition):
+        nonlocal last_click
+        for line in os.read(fd, 65536).decode().splitlines():
+            action, emoji = line.split(" ", 1)
+            if action == LEFT_CLICK:
+                # rofi cannot see double clicks: the first click gives it focus, which resets its click count
+                previous, last_click = last_click, (emoji, time.monotonic())
+                if previous[0] != emoji or last_click[1] - previous[1] > 0.5:
+                    continue
+                rofi.terminate()
+            paste(emoji)
+        return True
+
+    def check_rofi():
+        if rofi.poll() is None:
+            return True
+        GLib.idle_add(loop.quit)  # idle priority: picks still in the pipe are pasted first
+        return False
+
+    interface = Gio.DBusNodeInfo.new_for_xml(DBUS_XML).interfaces[0]
+    bus.register_object("/", interface, on_call, None, None)
+    script_name = f"emoji-picker-{os.getpid()}"
+    # Empty only if an earlier run was killed before it could restore them.
+    close_window_keys = (shortcuts("shortcutKeys", "(as)", CLOSE_WINDOW)[0]
+                         or shortcuts("defaultShortcutKeys", "(as)", CLOSE_WINDOW)[0])
+    rofi = None
+    last_click = (None, 0)
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
+
+    try:
+        shortcuts("setForeignShortcutKeys", "(asa(ai))", CLOSE_WINDOW, [])
+        with tempfile.NamedTemporaryFile("w", suffix=".js") as script:
+            script.write(KWIN_SCRIPT % (bus.get_unique_name(), CLOSE_PICKER, bus.get_unique_name()))
+            script.flush()
+            (script_id,) = kwin("/Scripting", "org.kde.kwin.Scripting", "loadScript", "(ss)", script.name, script_name)
+            kwin(f"/Scripting/Script{script_id}", "org.kde.kwin.Script", "run")
+        with uinput.Device([uinput.KEY_LEFTSHIFT, uinput.KEY_INSERT], name="emoji-picker") as keyboard:
+            read_fd, write_fd = os.pipe()
+            rofi = subprocess.Popen(
+                ["rofi", "-modi", "emoji:" + os.path.abspath(__file__), "-show", "emoji",
+                 # a custom key acts on the highlighted row, so make the highlight follow the pointer
+                 "-kb-custom-1", "MouseSecondary", "-hover-select",
+                 "-me-select-entry", "", "-me-accept-entry", "MousePrimary",
+                 "-kb-accept-entry", "", "-kb-custom-2", "Return,KP_Enter,Control+m,Control+j",
+                 # cancel defaults minus MouseSecondary, which pastes
+                 "-kb-cancel", "Escape,Control+g,Control+bracketleft",
+                 "-theme-str", "entry { cursor-width: 0px; cursor-color: transparent; }"],
+                env={**os.environ, "EMOJI_PIPE": f"/proc/{os.getpid()}/fd/{write_fd}"})
+            GLib.io_add_watch(read_fd, GLib.IO_IN, on_pick)
+            GLib.timeout_add(100, check_rofi)
+            loop.run()
+    finally:
+        if rofi:
+            rofi.terminate()
+        kwin("/Scripting", "org.kde.kwin.Scripting", "unloadScript", "(s)", script_name)
+        shortcuts("unregister", "(ss)", "kwin", CLOSE_PICKER)
+        shortcuts("setForeignShortcutKeys", "(asa(ai))", CLOSE_WINDOW, close_window_keys)
+
+
+if "ROFI_RETV" in os.environ:
+    rofi_script(os.environ["ROFI_RETV"])
+else:
+    main()

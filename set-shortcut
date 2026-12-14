@@ -1,0 +1,126 @@
+#!/usr/bin/python -I
+"""Ask for the key that opens the emoji picker and set it. Run again at any time to change it.
+
+set-shortcut          a KDE global shortcut such as Meta+Shift+E
+set-shortcut --g910   a G-key of a Logitech G910 (needs g910-gkeys)
+"""
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+DEFAULT = "Meta+Shift+E"
+HOME = os.path.expanduser("~")
+HERE = os.path.dirname(os.path.realpath(__file__))
+ACTION = ["emoji-picker.desktop", "_launch", "Emoji Picker", "Emoji Picker"]
+
+# Qt key codes, which is what KDE stores.
+MODIFIERS = {"shift": 0x02000000, "ctrl": 0x04000000, "alt": 0x08000000, "meta": 0x10000000, "super": 0x10000000}
+NAMED_KEYS = {"space": 0x20, "insert": 0x01000006, "pause": 0x01000008, "home": 0x01000010, "end": 0x01000011,
+              "pgup": 0x01000016, "pgdown": 0x01000017, "scrolllock": 0x01000026, "menu": 0x01000055}
+
+
+def parse_shortcut(text):
+    """Turn "Meta+Shift+E" into a Qt key code, or raise ValueError."""
+    *modifiers, key = text.replace(" ", "").lower().split("+")
+    code = 0
+    for modifier in modifiers:
+        if modifier not in MODIFIERS:
+            raise ValueError(f'unknown modifier "{modifier}", use Meta, Ctrl, Alt or Shift')
+        code |= MODIFIERS[modifier]
+    if re.fullmatch(r"f([1-9]|[12]\d|3[0-5])", key):
+        return code | 0x01000030 + int(key[1:]) - 1
+    if key in NAMED_KEYS and key != "space":
+        return code | NAMED_KEYS[key]
+    if key != "space" and not (len(key) == 1 and "!" <= key <= "~"):
+        raise ValueError(f'unknown key "{key}"')
+    if not code & ~MODIFIERS["shift"]:
+        raise ValueError("add Meta, Ctrl or Alt, or you could no longer type that key")
+    if code & MODIFIERS["shift"] and key != "space" and not key.isalpha():
+        raise ValueError("Shift only works here with letters, F-keys and named keys")
+    return code | (NAMED_KEYS[key] if key == "space" else ord(key.upper()))
+
+
+def ask(prompt, parse):
+    while True:
+        try:
+            return parse(input(prompt).strip())
+        except ValueError as error:
+            print(f"  {error}")
+
+
+def set_kde_shortcut():
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+
+    def accel(method, signature, *args):
+        return bus.call_sync("org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel", method,
+                             GLib.Variant(signature, args), None, 0, 5000).unpack()
+
+    def free_shortcut(text):
+        text = text or DEFAULT
+        keys = [parse_shortcut(text), 0, 0, 0]
+        # KDE would accept a key that is already taken, so check it here (type 0: exact match)
+        for _action, name, component, component_name, *_ in accel("globalShortcutsByKey", "((ai)(i))", (keys,), (0,))[0]:
+            if component != ACTION[0]:
+                raise ValueError(f'{text} is already used by "{name}" ({component_name})')
+        return text, keys
+
+    print("Examples: Meta+Shift+E, Ctrl+Alt+J, Meta+F9, Pause (Meta is the Windows key)")
+    text, keys = ask(f"Shortcut key for the emoji picker [{DEFAULT}]: ", free_shortcut)
+    accel("doRegister", "(as)", ACTION)
+    accel("setForeignShortcutKeys", "(asa(ai))", ACTION, [(keys,)])
+    if [k[0] for k in accel("shortcutKeys", "(as)", ACTION)[0]] != [keys]:
+        sys.exit("KDE did not accept the shortcut. Set it in System Settings > Shortcuts > Emoji Picker.")
+    print(f"Done: press {text} to open the emoji picker.")
+
+
+def parse_g_key(text):
+    match = re.fullmatch(r"[gG]?([1-9])", text or "G5")
+    if not match:
+        raise ValueError("type G1 to G9")
+    return int(match[1])
+
+
+def set_g_key():
+    number = ask("G-key for the emoji picker, G1 to G9 [G5]: ", parse_g_key)
+
+    path = f"{HOME}/.config/g910-gkeys/config.json"
+    config = {"keyboard_mapping": "en", "notify": "False", "profiles": {}}
+    if os.path.exists(path):
+        with open(path) as file:
+            config = json.load(file)
+        shutil.copy(path, path + ".bak")
+    for profile in ("MEMORY_1", "MEMORY_2", "MEMORY_3", "MEMORY_RECORD"):
+        keys = config.setdefault("profiles", {}).setdefault(profile, {})
+        for key in [k for k, v in keys.items() if v.get("do") == "~/.local/bin/emoji-picker"]:
+            del keys[key]
+        keys[f"MACRO_{number}"] = {"hotkey_type": "run", "do": "~/.local/bin/emoji-picker"}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as file:
+        json.dump(config, file, indent=2)
+
+    product_ids = [open(file).read().strip() for file in glob.glob("/sys/bus/usb/devices/*/idProduct")]
+    if "c32b" in product_ids:  # Orion Spark: see g910/spark-fix.py
+        for name, folder in (("spark-fix.py", ".local/lib/g910-gkeys"),
+                             ("spark-fix.conf", ".config/systemd/user/g910-gkeys.service.d")):
+            os.makedirs(f"{HOME}/{folder}", exist_ok=True)
+            shutil.copy(f"{HERE}/g910/{name}", f"{HOME}/{folder}/{name}")
+
+    # g910-gkeys only reads its config at startup, whatever its log says
+    for command in (["daemon-reload"], ["enable", "g910-gkeys"], ["restart", "g910-gkeys"]):
+        subprocess.run(["systemctl", "--user", *command], check=True)
+    time.sleep(2)
+    subprocess.run(["systemctl", "--user", "is-active", "--quiet", "g910-gkeys"], check=True)
+    print(f"Done: press G{number} to open the emoji picker.")
+
+
+if __name__ == "__main__":
+    try:
+        set_g_key() if "--g910" in sys.argv[1:] else set_kde_shortcut()
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("\nNo shortcut set. Run set-shortcut to try again.")
