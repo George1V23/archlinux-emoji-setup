@@ -32,6 +32,9 @@ PREVIOUS_TAB = NEXT_TAB + 1
 SKIN_TONE_MARKS = set("🏻🏼🏽🏾🏿")
 COLUMNS = 8
 PAGE = 7 * COLUMNS
+WIDTH = 440
+HEIGHT = 506  # a bit more than the window height in THEME
+GAP = 8  # between the text cursor and the picker
 RECENT_FILE = os.path.expanduser("~/.local/state/emoji-picker/recent")
 RECENT_COUNT = 2 * COLUMNS
 TAB_BUTTONS = ", ".join(f"button-tab{i}" for i in range(len(TABS)))
@@ -39,11 +42,11 @@ TAB_BUTTONS = ", ".join(f"button-tab{i}" for i in range(len(TABS)))
 # The window height is what rofi computes plus 4px: the name line grows 1px once it has text, which cost the grid a row.
 THEME = """
 * { background-color: transparent; text-color: #e8e8ed; font: "Noto Sans 11"; }
-window { width: 440px; height: calc( 438px + 3.3em ); background-color: #1c1c1e;
+window { width: %dpx; height: calc( 438px + 3.3em ); background-color: #1c1c1e;
          border: 1px; border-color: #3a3a3c; border-radius: 18px; }
 mainbox { padding: 12px; spacing: 10px; children: [ inputbar, textbox-current-entry, listview, tabs ]; }
 inputbar { background-color: #2c2c2e; border-radius: 12px; padding: 9px 14px; children: [ entry ]; }
-entry { placeholder: "Search emoji"; placeholder-color: #8e8e93; cursor-width: 0px; cursor-color: transparent; }
+entry { placeholder: "Search emoji"; placeholder-color: #8e8e93; }
 textbox-current-entry { text-color: #a1a1a6; padding: 0px 4px; }
 listview { columns: %d; lines: %d; fixed-columns: true; flow: horizontal; spacing: 2px; scrollbar: false;
            cycle: false; }
@@ -53,7 +56,7 @@ element selected { background-color: #48484a; }
 element-icon { size: 34px; horizontal-align: 0.5; }
 tabs { orientation: horizontal; spacing: 2px; expand: false; children: [ %s ]; }
 %s { padding: 6px 0px; border-radius: 10px; font: "Noto Sans 14"; horizontal-align: 0.5; cursor: pointer; }
-""" % (COLUMNS, PAGE // COLUMNS, TAB_BUTTONS, TAB_BUTTONS) + "".join(
+""" % (WIDTH, COLUMNS, PAGE // COLUMNS, TAB_BUTTONS, TAB_BUTTONS) + "".join(
     # rofi numbers its custom keys from 1, which is ROFI_RETV 10, and cannot read two strings on one line
     f'button-tab{i} {{ content: "{tab}";\n action: "kb-custom-{TAB_CLICKS - 9 + i}"; }}\n'
     for i, tab in enumerate(TABS))
@@ -122,6 +125,8 @@ def rofi_script(retv):
         index = step.get(int(retv), int(retv) - TAB_CLICKS) % len(TABS)
         toned = ""
         print("\0new-selection\x1f0")
+        with open(os.environ["EMOJI_PIPE"], "w") as pipe:
+            pipe.write("\n")  # no emoji: clear the search
     print(f"\0theme\x1f{TAB_BUTTONS} {{ background-color: transparent; }} "
           f"button-tab{index} {{ background-color: #48484a; }}")
 
@@ -147,7 +152,23 @@ def rofi_script(retv):
               f"\x1fmeta\x1f{keywords} @{group} #{subgroup}{options}")
 
 
-def rofi_command(theme):
+def place(caret):
+    """Return the screen name and the theme that put the picker next to the text cursor, both empty if it is unknown."""
+    if not caret:
+        return "", ""
+    screen, *numbers = caret.split()
+    x, top, bottom, screen_width, screen_height = map(int, numbers)
+    x = max(GAP, min(x, screen_width - WIDTH - GAP))
+    y = bottom + GAP
+    if y + HEIGHT > screen_height:
+        # shortcut: on a screen lower than about 1050px the picker can cover the cursor when neither side has room
+        y = top - GAP - HEIGHT if top >= GAP + HEIGHT else max(0, screen_height - HEIGHT)
+    return screen, (f"window {{ location: northwest; anchor: northwest; x-offset: {x}px; y-offset: {y}px; }}\n"
+                    # until you search, the only text cursor is the one in the app
+                    "entry { hide-cursor-on-empty: true; }\n")
+
+
+def rofi_command(theme, screen=""):
     return ["rofi", "-modi", "emoji:" + os.path.abspath(__file__), "-show", "emoji", "-show-icons",
             # The wheel turns whole pages. Scrolling by row (-scroll-method 1) centers the highlight, which follows the
             # pointer, so the grid would run away whenever the mouse moves.
@@ -162,9 +183,13 @@ def rofi_command(theme):
             # the arrows move through the grid instead of the search text
             "-kb-move-char-back", "Control+b", "-kb-move-char-forward", "Control+f",
             "-kb-row-left", "Left", "-kb-row-right", "Right",
+            # The picker presses F24 to clear the search when the tab changes: rofi applies keep-filter one action late.
+            # Control and Shift may still be down from switching the tab with them.
+            "-kb-clear-line", "Control+w,F24,Control+F24,Control+Shift+F24",
             "-kb-mode-next", "", "-kb-mode-previous", "",
             f"-kb-custom-{NEXT_TAB - 9}", "Control+Tab",
             f"-kb-custom-{PREVIOUS_TAB - 9}", "Control+Shift+Tab,Control+ISO_Left_Tab",
+            *(["-m", screen] if screen else []),
             "-theme", theme]
 
 
@@ -192,6 +217,40 @@ function report(w) {
 workspace.windowActivated.connect(report);
 report(workspace.activeWindow);
 registerShortcut("%s", "Close the emoji picker", "Alt+F4", () => callDBus("%s", "/", "emoji.Picker", "Close"));
+"""
+# An app hides its text cursor while you type in the search bar, so draw one in its place.
+CARET_SCRIPT = """
+import QtQuick
+import QtQuick.Window as Quick
+import org.kde.kwin
+
+Quick.Window {
+    readonly property var screenArea: {
+        const screen = Workspace.screens.find(screen => screen.name == "%s");
+        return Workspace.clientArea(Workspace.MaximizeArea, screen, Workspace.currentDesktop);
+    }
+    x: screenArea.x + %d
+    y: screenArea.y + %d
+    width: 2
+    height: %d
+    // without the first flag KWin would center the window
+    flags: Qt.BypassWindowManagerHint | Qt.FramelessWindowHint | Qt.WindowTransparentForInput
+           | Qt.WindowDoesNotAcceptFocus
+    color: "transparent"
+    visible: true
+
+    Rectangle {
+        id: caret
+        anchors.fill: parent
+        color: "#3b9eff"
+    }
+    Timer {
+        interval: 500
+        repeat: true
+        running: true
+        onTriggered: caret.visible = !caret.visible
+    }
+}
 """
 CLOSE_PICKER = "Emoji Picker Close"
 CLOSE_WINDOW = ["kwin", "Window Close", "KWin", "Close Window"]
@@ -221,20 +280,47 @@ def main():
         params = GLib.Variant(signature, args) if signature else None
         return bus.call_sync("org.kde.KWin", path, interface, method, params, None, 0, 2000).unpack()
 
+    def find_caret():
+        try:
+            return kwin("/EmojiCaret", "emoji.Caret", "position")[0]
+        except GLib.Error:
+            return ""  # the KWin plugin is not installed, or was built for another KWin version
+
     def shortcuts(method, signature, *args):
         return bus.call_sync("org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel", method,
                              GLib.Variant(signature, args), None, 0, 2000).unpack()
 
     def on_call(_bus, _sender, _path, _interface, method, params, invocation):
+        nonlocal searching
         invocation.return_value(None)
         if method == "Close":
             rofi.terminate()
             return
         window, is_rofi = params.unpack()
+        searching = is_rofi
         just_opened = is_rofi and True not in windows
         windows[is_rofi] = window
         if just_opened:
             focus_app()
+        else:
+            show_caret(is_rofi)
+
+    def show_caret(visible):
+        nonlocal caret_shown
+        if caret_shown:
+            kwin("/Scripting", "org.kde.kwin.Scripting", "unloadScript", "(s)", caret_name)
+        caret_shown = visible and bool(caret)
+        if caret_shown:
+            screen, x, top, bottom, *_ = caret.split()
+            # KWin remembers the files and folders it has read, so it only sees the new position in a new folder.
+            path = os.path.join(tempfile.mkdtemp(dir=caret_folder), "caret.qml")
+            with open(path, "w") as file:
+                file.write(CARET_SCRIPT % (screen, int(x), int(top), int(bottom) - int(top)))
+            run_script("loadDeclarativeScript", path, caret_name)
+
+    def run_script(load, path, name):
+        (script_id,) = kwin("/Scripting", "org.kde.kwin.Scripting", load, "(ss)", path, name)
+        kwin(f"/Scripting/Script{script_id}", "org.kde.kwin.Script", "run")
 
     def focus_app():
         if False in windows:
@@ -251,11 +337,22 @@ def main():
 
     def on_pick(fd, _condition):
         for emoji in os.read(fd, 65536).decode().splitlines():
-            paste(emoji)
-            save_recent(emoji)
+            if emoji:
+                paste(emoji)
+                save_recent(emoji)
+            else:
+                keyboard.emit_click(uinput.KEY_F24)
         return True
 
+    def follow_caret(position):
+        nonlocal caret
+        if position and not searching:
+            caret = position
+
     def check_rofi():
+        if not searching:
+            # Idle priority: if the search bar just got the keyboard, this is its own cursor and on_call must run first.
+            GLib.idle_add(follow_caret, find_caret())
         if rofi.poll() is None:
             return True
         GLib.idle_add(loop.quit)  # idle priority: picks still in the pipe are pasted first
@@ -264,6 +361,10 @@ def main():
     interface = Gio.DBusNodeInfo.new_for_xml(DBUS_XML).interfaces[0]
     bus.register_object("/", interface, on_call, None, None)
     script_name = f"emoji-picker-{os.getpid()}"
+    caret_name = script_name + "-caret"
+    caret_shown = False
+    searching = False  # the search bar has the keyboard
+    caret = find_caret()
     # Empty only if an earlier run was killed before it could restore them.
     close_window_keys = (shortcuts("shortcutKeys", "(as)", CLOSE_WINDOW)[0]
                          or shortcuts("defaultShortcutKeys", "(as)", CLOSE_WINDOW)[0])
@@ -275,15 +376,17 @@ def main():
         with tempfile.NamedTemporaryFile("w", suffix=".js") as script:
             script.write(KWIN_SCRIPT % (bus.get_unique_name(), CLOSE_PICKER, bus.get_unique_name()))
             script.flush()
-            (script_id,) = kwin("/Scripting", "org.kde.kwin.Scripting", "loadScript", "(ss)", script.name, script_name)
-            kwin(f"/Scripting/Script{script_id}", "org.kde.kwin.Script", "run")
-        with uinput.Device([uinput.KEY_LEFTSHIFT, uinput.KEY_INSERT], name="emoji-picker") as keyboard, \
-                tempfile.NamedTemporaryFile("w", suffix=".rasi") as theme:
+            run_script("loadScript", script.name, script_name)
+        keys = [uinput.KEY_LEFTSHIFT, uinput.KEY_INSERT, uinput.KEY_F24]
+        with uinput.Device(keys, name="emoji-picker") as keyboard, \
+                tempfile.NamedTemporaryFile("w", suffix=".rasi") as theme, \
+                tempfile.TemporaryDirectory() as caret_folder:
             read_fd, write_fd = os.pipe()
-            theme.write(THEME)
+            screen, position = place(caret)
+            theme.write(THEME + position)
             theme.flush()
             rofi = subprocess.Popen(
-                rofi_command(theme.name),
+                rofi_command(theme.name, screen),
                 # fixed while the picker is open, so the grid does not shift under the pointer
                 env={**os.environ, "EMOJI_RECENT": " ".join(read_recent()),
                      "EMOJI_PIPE": f"/proc/{os.getpid()}/fd/{write_fd}"})
@@ -296,6 +399,7 @@ def main():
         kwin("/Scripting", "org.kde.kwin.Scripting", "unloadScript", "(s)", script_name)
         shortcuts("unregister", "(ss)", "kwin", CLOSE_PICKER)
         shortcuts("setForeignShortcutKeys", "(asa(ai))", CLOSE_WINDOW, close_window_keys)
+        show_caret(False)
 
 
 if __name__ == "__main__":

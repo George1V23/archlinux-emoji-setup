@@ -37,6 +37,15 @@ for clicked in (55, 111):  # the last emoji of a page: its tones must not end up
     assert opened[clicked - 2:clicked + 1] == [["a"], ["b"], ["c"]]
     assert sorted(opened) == sorted(GRID[:clicked] + GRID[clicked + 1:] + [["a"], ["b"], ["c"]])
 
+assert picker.place("") == ("", "")
+for caret, expected in {
+        "DP-1 300 200 220 1920 1080": "x-offset: 300px; y-offset: 228px;",  # below the text cursor
+        "DP-1 300 900 920 1920 1080": "x-offset: 300px; y-offset: 386px;",  # no room below: above
+        "DP-1 1900 200 220 1920 1080": "x-offset: 1472px; y-offset: 228px;",  # right edge
+        "DP-1 300 400 420 1280 720": "x-offset: 300px; y-offset: 214px;"}.items():  # no room at all
+    screen, theme = picker.place(caret)
+    assert screen == "DP-1" and expected in theme and "hide-cursor-on-empty" in theme, theme
+
 with tempfile.TemporaryDirectory() as folder:
     picker.RECENT_FILE = os.path.join(folder, "new", "recent")
     assert picker.read_recent() == []

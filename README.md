@@ -1,7 +1,7 @@
 # Arch Linux emoji picker for KDE Plasma (Wayland)
 
-Press a shortcut, pick an emoji from a phone-style grid, and it is typed where your text cursor is. Built on
-[rofi](https://github.com/davatorium/rofi) and the emoji list from
+Press a shortcut, pick an emoji from a phone-style grid that opens next to your text cursor, and it is typed there.
+Built on [rofi](https://github.com/davatorium/rofi) and the emoji list from
 [rofi-emoji](https://github.com/Mange/rofi-emoji).
 
 ## Install
@@ -17,11 +17,12 @@ cd archlinux-emoji-setup
 
 The installer:
 
-1. installs what is missing: `rofi`, `rofi-emoji`, `wl-clipboard`, `python-gobject`, `noto-fonts-emoji`, and
+1. installs what is missing: `rofi`, `rofi-emoji`, `wl-clipboard`, `python-gobject`, `noto-fonts-emoji`, `gcc`, and
    `python-uinput` from the AUR (with `paru`, `yay`, or plain `makepkg`);
 2. gives the logged-in user access to `/dev/uinput` if needed;
-3. copies the picker to `~/.local/bin/emoji-picker` and adds it to the app menu;
-4. asks which shortcut key opens it, and refuses a key that is already in use.
+3. builds and installs a small KWin plugin that tells the picker where your text cursor is;
+4. copies the picker to `~/.local/bin/emoji-picker` and adds it to the app menu;
+5. asks which shortcut key opens it, and refuses a key that is already in use.
 
 To change the key later, run `./set-shortcut`, or use System Settings > Shortcuts > Emoji Picker.
 
@@ -37,6 +38,8 @@ To change the key later, run `./set-shortcut`, or use System Settings > Shortcut
 | Alt+F4, the shortcut again, or a click outside | Closes the picker |
 
 Your app keeps the keyboard when the picker opens, so its text cursor stays visible. **Click the search bar to search.**
+While you type there, the picker draws a blue text cursor in your app, where the emoji will go.
+Opening another category clears the search.
 A search covers the open tab. The first tab (🔍) holds every emoji, with your last 16 on top.
 
 ## Logitech G910 G-keys
@@ -50,6 +53,12 @@ can quit before it gets access to the keyboard again. To change the G-key later,
 
 ## Good to know
 
+- **After a KWin update, run `./install.sh` again.** KWin ignores a plugin built for another version, and the picker
+  then opens in the center of the screen.
+- The picker also opens in the center in apps that do not report their text cursor. KDE apps do not report it when
+  `QT_IM_MODULE` is set (often to `fcitx` or `ibus`). To fix that and keep the input method, put
+  `QT_IM_MODULES="wayland;fcitx"` in `~/.config/environment.d/emoji-picker.conf`, log out and back in, and select the
+  input method in System Settings > Virtual Keyboard. Qt 5 apps ignore this setting.
 - **Security:** access to `/dev/uinput` lets any program you run simulate key presses.
 - The picker pastes with Shift+Insert, so each emoji replaces what was on your clipboard. If an app ignores
   Shift+Insert, paste with Ctrl+V.
@@ -64,6 +73,7 @@ Remove the shortcut in System Settings > Shortcuts > Emoji Picker, then:
 ```bash
 rm ~/.local/bin/emoji-picker ~/.local/share/applications/emoji-picker.desktop
 rm -rf ~/.local/state/emoji-picker
+sudo rm -f /usr/lib/qt6/plugins/kwin/plugins/emojicaret.so
 sudo rm -f /etc/udev/rules.d/60-emoji-picker.rules /etc/modules-load.d/emoji-picker.conf
 ```
 

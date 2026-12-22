@@ -38,7 +38,7 @@ main() {
         die "KWin $running is running but $installed is installed; log out and back in, then run this again"
 
     local packages
-    mapfile -t packages < <(missing rofi rofi-emoji wl-clipboard python-gobject noto-fonts-emoji)
+    mapfile -t packages < <(missing rofi rofi-emoji wl-clipboard python-gobject noto-fonts-emoji gcc)
     [ ${#packages[@]} -eq 0 ] || sudo pacman -S --needed "${packages[@]}"
     mapfile -t packages < <(missing python-uinput)
     [ ${#packages[@]} -eq 0 ] || install_aur "${packages[@]}"
@@ -53,6 +53,17 @@ main() {
         sudo udevadm trigger --settle /dev/uinput
         [ -w /dev/uinput ] || echo "Note: log out and back in before using the picker."
     fi
+
+    echo "Installing the KWin plugin that finds the text cursor"
+    local build
+    build=$(mktemp -d)
+    if ./kwin-plugin/build.sh "$build"; then
+        sudo install -Dm755 -t /usr/lib/qt6/plugins/kwin/plugins "$build/emojicaret.so"
+        busctl --user call org.kde.KWin /Plugins org.kde.KWin.Plugins LoadPlugin s emojicaret >/dev/null
+    else
+        echo "Note: the plugin did not build, so the picker will open in the center of the screen."
+    fi
+    rm -rf "$build"
 
     install -Dm755 emoji-picker ~/.local/bin/emoji-picker
     mkdir -p ~/.local/share/applications
