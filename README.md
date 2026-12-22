@@ -20,7 +20,8 @@ The installer:
 1. installs what is missing: `rofi`, `rofi-emoji`, `wl-clipboard`, `python-gobject`, `noto-fonts-emoji`, `gcc`, and
    `python-uinput` from the AUR (with `paru`, `yay`, or plain `makepkg`);
 2. gives the logged-in user access to `/dev/uinput` if needed;
-3. builds and installs a small KWin plugin that tells the picker where your text cursor is;
+3. builds and installs a small KWin plugin that tells the picker where your text cursor is, and a
+   pacman hook that rebuilds it after each KWin update;
 4. copies the picker to `~/.local/bin/emoji-picker` and adds it to the app menu;
 5. asks which shortcut key opens it, and refuses a key that is already in use.
 
@@ -55,8 +56,9 @@ can quit before it gets access to the keyboard again. To change the G-key later,
 
 ## Good to know
 
-- **After a KWin update, run `./install.sh` again.** KWin ignores a plugin built for another version, and the picker
-  then opens in the center of the screen.
+- KWin only loads a plugin built for its exact version, so a pacman hook rebuilds it after each KWin update. If a new
+  KWin version changes what the plugin uses, the rebuild fails and the picker opens in the center of the screen until
+  you update this project.
 - The picker also opens in the center in apps that do not report their text cursor. KDE apps do not report it when
   `QT_IM_MODULE` is set (often to `fcitx` or `ibus`). To fix that and keep the input method, put
   `QT_IM_MODULES="wayland;fcitx"` in `~/.config/environment.d/emoji-picker.conf`, log out and back in, and select the
@@ -76,7 +78,8 @@ Remove the shortcut in System Settings > Shortcuts > Emoji Picker, then:
 ```bash
 rm ~/.local/bin/emoji-picker ~/.local/share/applications/emoji-picker.desktop
 rm -rf ~/.local/state/emoji-picker
-sudo rm -f /usr/lib/qt6/plugins/kwin/plugins/emojicaret.so
+sudo rm -f /usr/lib/qt6/plugins/kwin/plugins/emojicaret.so /etc/pacman.d/hooks/emoji-picker.hook
+sudo rm -rf /usr/local/share/emoji-picker
 sudo rm -f /etc/udev/rules.d/60-emoji-picker.rules /etc/modules-load.d/emoji-picker.conf
 ```
 

@@ -1,0 +1,9 @@
+[Trigger]
+Operation = Upgrade
+Type = Package
+Target = kwin
+
+[Action]
+Description = Rebuilding the emoji picker plugin for the new KWin...
+When = PostTransaction
+Exec = /usr/local/share/emoji-picker/build.sh /usr/lib/qt6/plugins/kwin/plugins

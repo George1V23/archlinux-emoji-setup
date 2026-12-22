@@ -55,15 +55,13 @@ main() {
     fi
 
     echo "Installing the KWin plugin that finds the text cursor"
-    local build
-    build=$(mktemp -d)
-    if ./kwin-plugin/build.sh "$build"; then
-        sudo install -Dm755 -t /usr/lib/qt6/plugins/kwin/plugins "$build/emojicaret.so"
-        busctl --user call org.kde.KWin /Plugins org.kde.KWin.Plugins LoadPlugin s emojicaret >/dev/null
-    else
-        echo "Note: the plugin did not build, so the picker will open in the center of the screen."
-    fi
-    rm -rf "$build"
+    # The hook builds as root, so its source must be where only root can change it.
+    local source=/usr/local/share/emoji-picker
+    sudo install -Dm644 -t "$source" kwin-plugin/{caret.cpp,caret.h,metadata.json}
+    sudo install -Dm755 -t "$source" kwin-plugin/build.sh
+    sudo install -Dm644 -t /etc/pacman.d/hooks kwin-plugin/emoji-picker.hook
+    sudo "$source/build.sh" /usr/lib/qt6/plugins/kwin/plugins
+    busctl --user call org.kde.KWin /Plugins org.kde.KWin.Plugins LoadPlugin s emojicaret >/dev/null
 
     install -Dm755 emoji-picker ~/.local/bin/emoji-picker
     mkdir -p ~/.local/share/applications
