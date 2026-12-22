@@ -1,6 +1,6 @@
 # Arch Linux emoji picker for KDE Plasma (Wayland)
 
-Press a shortcut, pick an emoji, and it is typed where your text cursor is. Built on
+Press a shortcut, pick an emoji from a phone-style grid, and it is typed where your text cursor is. Built on
 [rofi](https://github.com/davatorium/rofi) and the emoji list from
 [rofi-emoji](https://github.com/Mange/rofi-emoji).
 
@@ -29,14 +29,15 @@ To change the key later, run `./set-shortcut`, or use System Settings > Shortcut
 
 | Action | Result |
 |---|---|
-| Right click | Types the emoji, the picker stays open |
-| Double left click | Types the emoji and closes the picker |
-| Left click | Highlights the emoji |
-| Enter | Types the highlighted emoji and closes the picker |
+| Left click | Types the emoji, the picker stays open |
+| Right click | Opens the skin tones next to the emoji, if it has any; right click them to close |
+| Arrow keys, Enter | Move through the grid, type the highlighted emoji and close the picker |
+| Mouse wheel, Page Up/Down | Turns the page |
+| Click a tab, Ctrl+Tab | Switches category |
 | Alt+F4, the shortcut again, or a click outside | Closes the picker |
 
-Your app keeps the keyboard when the picker opens, so its text cursor stays visible. **Click the picker to search.**
-Type `@` to search by group, such as `@animals`.
+Your app keeps the keyboard when the picker opens, so its text cursor stays visible. **Click the search bar to search.**
+A search covers the open tab. The first tab (🔍) holds every emoji, with your last 16 on top.
 
 ## Logitech G910 G-keys
 
@@ -62,6 +63,7 @@ Remove the shortcut in System Settings > Shortcuts > Emoji Picker, then:
 
 ```bash
 rm ~/.local/bin/emoji-picker ~/.local/share/applications/emoji-picker.desktop
+rm -rf ~/.local/state/emoji-picker
 sudo rm -f /etc/udev/rules.d/60-emoji-picker.rules /etc/modules-load.d/emoji-picker.conf
 ```
 
@@ -70,7 +72,7 @@ If you used a G-key, also remove its entry from `~/.config/g910-gkeys/config.jso
 
 ## Test
 
-`python test_set_shortcut.py` checks how shortcut names are read.
+`python test_set_shortcut.py` checks how shortcut names are read, and `python test_emoji_picker.py` what each tab lists.
 
 ## License
 

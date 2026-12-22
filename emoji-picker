@@ -1,38 +1,186 @@
 #!/usr/bin/python -I
-"""Toggle a rofi emoji picker that pastes at the text cursor (KDE Wayland).
+"""Toggle a phone-style rofi emoji picker that pastes at the text cursor (KDE Wayland).
 
-Right click pastes and keeps the picker open, Enter or double click pastes and closes it.
-The app keeps keyboard focus, so its caret stays visible; click the picker to type in its search box.
+Left click pastes and keeps the picker open, Enter pastes and closes it, right click shows the skin tones.
+The app keeps keyboard focus, so its caret stays visible; click the search bar to search.
 rofi also runs this file as its script mode (ROFI_RETV is set then) to list emojis and report picks.
 KWin lacks the virtual-keyboard protocol wtype needs, so paste with Shift+Insert through uinput.
 """
-import fcntl
 import os
-import signal
-import subprocess
-import tempfile
-import time
-from html import escape
+
+if "ROFI_RETV" not in os.environ:  # rofi waits for its script mode at every click: keep that fast
+    import fcntl
+    import signal
+    import subprocess
+    import tempfile
+    import time
 
 # ROFI_RETV values, see the bindings passed to rofi
 LEFT_CLICK = "1"
 RIGHT_CLICK = "10"
 ENTER = "11"
+TAB_CLICKS = 12  # 12 is the first tab, 13 the second...
+
+
+ALL = "🔍"
+# Tab -> emoji group. A search covers the open tab, so the first one holds everything.
+TABS = {ALL: None, "😀": "Smileys & Emotion", "👋": "People & Body", "🐻": "Animals & Nature", "🍔": "Food & Drink",
+        "🚗": "Travel & Places", "⚽": "Activities", "💡": "Objects", "🔣": "Symbols", "🏁": "Flags"}
+TAB_LIST = list(TABS)
+NEXT_TAB = TAB_CLICKS + len(TABS)
+PREVIOUS_TAB = NEXT_TAB + 1
+SKIN_TONE_MARKS = set("🏻🏼🏽🏾🏿")
+COLUMNS = 8
+PAGE = 7 * COLUMNS
+RECENT_FILE = os.path.expanduser("~/.local/state/emoji-picker/recent")
+RECENT_COUNT = 2 * COLUMNS
+TAB_BUTTONS = ", ".join(f"button-tab{i}" for i in range(len(TABS)))
+
+# The window height is what rofi computes plus 4px: the name line grows 1px once it has text, which cost the grid a row.
+THEME = """
+* { background-color: transparent; text-color: #e8e8ed; font: "Noto Sans 11"; }
+window { width: 440px; height: calc( 438px + 3.3em ); background-color: #1c1c1e;
+         border: 1px; border-color: #3a3a3c; border-radius: 18px; }
+mainbox { padding: 12px; spacing: 10px; children: [ inputbar, textbox-current-entry, listview, tabs ]; }
+inputbar { background-color: #2c2c2e; border-radius: 12px; padding: 9px 14px; children: [ entry ]; }
+entry { placeholder: "Search emoji"; placeholder-color: #8e8e93; cursor-width: 0px; cursor-color: transparent; }
+textbox-current-entry { text-color: #a1a1a6; padding: 0px 4px; }
+listview { columns: %d; lines: %d; fixed-columns: true; flow: horizontal; spacing: 2px; scrollbar: false;
+           cycle: false; }
+element { padding: 7px; border-radius: 10px; children: [ element-icon ]; cursor: pointer; }
+element normal.active, element alternate.active { background-color: #323236; border-radius: 0px; }
+element selected { background-color: #48484a; }
+element-icon { size: 34px; horizontal-align: 0.5; }
+tabs { orientation: horizontal; spacing: 2px; expand: false; children: [ %s ]; }
+%s { padding: 6px 0px; border-radius: 10px; font: "Noto Sans 14"; horizontal-align: 0.5; cursor: pointer; }
+""" % (COLUMNS, PAGE // COLUMNS, TAB_BUTTONS, TAB_BUTTONS) + "".join(
+    # rofi numbers its custom keys from 1, which is ROFI_RETV 10, and cannot read two strings on one line
+    f'button-tab{i} {{ content: "{tab}";\n action: "kb-custom-{TAB_CLICKS - 9 + i}"; }}\n'
+    for i, tab in enumerate(TABS))
+
+
+def read_emojis(lines):
+    """Return the [emoji, group, subgroup, name, keywords] rows, without loose skin tones and hair styles."""
+    rows = {}
+    for line in lines:
+        row = line.rstrip("\n").split("\t")
+        # The list repeats emojis without their "show in color" mark (U+FE0F): keep the most complete one.
+        key = row[0].replace("\ufe0f", "")
+        if row[1] != "Component" and (key not in rows or len(row[0]) > len(rows[key][0])):
+            rows[key] = row
+    return list(rows.values())
+
+
+def has_tone(row):
+    return not SKIN_TONE_MARKS.isdisjoint(row[0])
+
+
+def list_tab(rows, tab, recent):
+    if tab != ALL:
+        return [row for row in rows if row[1] == TABS[tab] and not has_tone(row)]
+    by_emoji = {row[0]: row for row in rows}
+    return ([by_emoji[emoji] for emoji in recent if emoji in by_emoji]
+            + [row for row in rows if not has_tone(row) and row[0] not in recent])
+
+
+def list_tones(rows, emoji):
+    """Return the yellow version of an emoji, then its skin tones."""
+    def untoned(name):  # "kiss: person, man, dark skin tone" -> ["kiss", "man"]
+        name, _, details = name.partition(": ")
+        return [name] + [part for part in details.split(", ")
+                         if part not in ("", "person") and not part.endswith("skin tone")]
+
+    wanted = next(untoned(row[3]) for row in rows if row[0] == emoji)
+    return sorted((row for row in rows if untoned(row[3]) == wanted), key=has_tone)
+
+
+def open_tones(rows, emoji, tones):
+    """Return the rows with an emoji replaced by its tones, all on the page the emoji is on."""
+    position = [row[0] for row in rows].index(emoji)
+    page_end = position - position % PAGE + PAGE
+    start = min(position, page_end - len(tones))
+    rows = [row for row in rows if row[0] != emoji]
+    return rows[:start] + tones + rows[start:]
 
 
 def rofi_script(retv):
-    if retv != "0" and os.environ.get("ROFI_INFO"):
+    picked = os.environ.get("ROFI_INFO")  # not set when the search matches nothing
+    if retv in (LEFT_CLICK, ENTER) and picked:
         with open(os.environ["EMOJI_PIPE"], "w") as pipe:
-            pipe.write(f"{retv} {os.environ['ROFI_INFO']}\n")
-    if retv == ENTER:
-        return  # no rows: rofi closes
-    for option in ("use-hot-keys", "no-custom", "markup-rows", "keep-selection", "keep-filter"):
+            pipe.write(picked + "\n")
+        if retv == ENTER:
+            return  # no rows: rofi closes
+    # rofi's no-custom option would also disable the tabs while a search matches nothing
+    for option in ("use-hot-keys", "keep-selection", "keep-filter"):
         print(f"\0{option}\x1ftrue")
+
+    # The open tab and the emoji whose skin tones are open, as printed below.
+    index, _, toned = os.environ.get("ROFI_DATA", "0").partition(" ")
+    index = int(index)
+    if int(retv) >= TAB_CLICKS:
+        step = {NEXT_TAB: index + 1, PREVIOUS_TAB: index - 1}
+        index = step.get(int(retv), int(retv) - TAB_CLICKS) % len(TABS)
+        toned = ""
+        print("\0new-selection\x1f0")
+    print(f"\0theme\x1f{TAB_BUTTONS} {{ background-color: transparent; }} "
+          f"button-tab{index} {{ background-color: #48484a; }}")
+
     with open("/usr/share/rofi-emoji/all_emojis.txt") as emojis:
-        for line in emojis:
-            emoji, group, subgroup, name, keywords = map(escape, line.rstrip("\n").split("\t"))
-            print(f"{emoji} <b>{name.capitalize()}</b> <small>({keywords})</small>"
-                  f"\0info\x1f{emoji}\x1fmeta\x1f@{group} #{subgroup}")
+        all_rows = read_emojis(emojis)
+    rows = list_tab(all_rows, TAB_LIST[index], os.environ["EMOJI_RECENT"].split())
+    tones = list_tones(all_rows, toned) if toned else []
+    if retv == RIGHT_CLICK and picked:
+        if any(row[0] == picked for row in tones):
+            toned, tones = "", []
+        else:
+            tones = list_tones(all_rows, picked)
+            toned = picked if len(tones) > 1 else ""
+    if toned:
+        rows = open_tones(rows, toned, tones)
+    print(f"\0data\x1f{index} {toned}")
+    for row in rows:
+        emoji, group, subgroup, name, keywords = row
+        # active gives the open skin tones their background, permanent shows them whatever the search is
+        options = "\x1factive\x1ftrue\x1fpermanent\x1ftrue" if toned and row in tones else ""
+        # rofi draws an icon that starts with <span as text
+        print(f"{name.capitalize()}\0icon\x1f<span>{emoji}</span>\x1finfo\x1f{emoji}"
+              f"\x1fmeta\x1f{keywords} @{group} #{subgroup}{options}")
+
+
+def rofi_command(theme):
+    return ["rofi", "-modi", "emoji:" + os.path.abspath(__file__), "-show", "emoji", "-show-icons",
+            # The wheel turns whole pages. Scrolling by row (-scroll-method 1) centers the highlight, which follows the
+            # pointer, so the grid would run away whenever the mouse moves.
+            "-ml-row-up", "", "-ml-row-down", "",
+            "-kb-page-prev", "Page_Up,ScrollUp", "-kb-page-next", "Page_Down,ScrollDown",
+            # a custom key acts on the highlighted emoji, so make the highlight follow the pointer
+            "-kb-custom-1", "MouseSecondary", "-hover-select",
+            "-me-select-entry", "", "-me-accept-entry", "MousePrimary",
+            "-kb-accept-entry", "", "-kb-custom-2", "Return,KP_Enter,Control+m,Control+j",
+            # cancel defaults minus MouseSecondary, which shows the skin tones
+            "-kb-cancel", "Escape,Control+g,Control+bracketleft",
+            # the arrows move through the grid instead of the search text
+            "-kb-move-char-back", "Control+b", "-kb-move-char-forward", "Control+f",
+            "-kb-row-left", "Left", "-kb-row-right", "Right",
+            "-kb-mode-next", "", "-kb-mode-previous", "",
+            f"-kb-custom-{NEXT_TAB - 9}", "Control+Tab",
+            f"-kb-custom-{PREVIOUS_TAB - 9}", "Control+Shift+Tab,Control+ISO_Left_Tab",
+            "-theme", theme]
+
+
+def read_recent():
+    try:
+        with open(RECENT_FILE) as file:
+            return file.read().split()
+    except FileNotFoundError:
+        return []
+
+
+def save_recent(emoji):
+    recent = [emoji] + [other for other in read_recent() if other != emoji]
+    os.makedirs(os.path.dirname(RECENT_FILE), exist_ok=True)
+    with open(RECENT_FILE, "w") as file:
+        file.write("\n".join(recent[:RECENT_COUNT]))
 
 
 # Reports every focus change, so we know which window to paste into and which one is rofi.
@@ -102,16 +250,9 @@ def main():
         time.sleep(0.15)  # let the app read the clipboard before the next pick replaces it
 
     def on_pick(fd, _condition):
-        nonlocal last_click
-        for line in os.read(fd, 65536).decode().splitlines():
-            action, emoji = line.split(" ", 1)
-            if action == LEFT_CLICK:
-                # rofi cannot see double clicks: the first click gives it focus, which resets its click count
-                previous, last_click = last_click, (emoji, time.monotonic())
-                if previous[0] != emoji or last_click[1] - previous[1] > 0.5:
-                    continue
-                rofi.terminate()
+        for emoji in os.read(fd, 65536).decode().splitlines():
             paste(emoji)
+            save_recent(emoji)
         return True
 
     def check_rofi():
@@ -127,7 +268,6 @@ def main():
     close_window_keys = (shortcuts("shortcutKeys", "(as)", CLOSE_WINDOW)[0]
                          or shortcuts("defaultShortcutKeys", "(as)", CLOSE_WINDOW)[0])
     rofi = None
-    last_click = (None, 0)
     GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
 
     try:
@@ -137,18 +277,16 @@ def main():
             script.flush()
             (script_id,) = kwin("/Scripting", "org.kde.kwin.Scripting", "loadScript", "(ss)", script.name, script_name)
             kwin(f"/Scripting/Script{script_id}", "org.kde.kwin.Script", "run")
-        with uinput.Device([uinput.KEY_LEFTSHIFT, uinput.KEY_INSERT], name="emoji-picker") as keyboard:
+        with uinput.Device([uinput.KEY_LEFTSHIFT, uinput.KEY_INSERT], name="emoji-picker") as keyboard, \
+                tempfile.NamedTemporaryFile("w", suffix=".rasi") as theme:
             read_fd, write_fd = os.pipe()
+            theme.write(THEME)
+            theme.flush()
             rofi = subprocess.Popen(
-                ["rofi", "-modi", "emoji:" + os.path.abspath(__file__), "-show", "emoji",
-                 # a custom key acts on the highlighted row, so make the highlight follow the pointer
-                 "-kb-custom-1", "MouseSecondary", "-hover-select",
-                 "-me-select-entry", "", "-me-accept-entry", "MousePrimary",
-                 "-kb-accept-entry", "", "-kb-custom-2", "Return,KP_Enter,Control+m,Control+j",
-                 # cancel defaults minus MouseSecondary, which pastes
-                 "-kb-cancel", "Escape,Control+g,Control+bracketleft",
-                 "-theme-str", "entry { cursor-width: 0px; cursor-color: transparent; }"],
-                env={**os.environ, "EMOJI_PIPE": f"/proc/{os.getpid()}/fd/{write_fd}"})
+                rofi_command(theme.name),
+                # fixed while the picker is open, so the grid does not shift under the pointer
+                env={**os.environ, "EMOJI_RECENT": " ".join(read_recent()),
+                     "EMOJI_PIPE": f"/proc/{os.getpid()}/fd/{write_fd}"})
             GLib.io_add_watch(read_fd, GLib.IO_IN, on_pick)
             GLib.timeout_add(100, check_rofi)
             loop.run()
@@ -160,7 +298,8 @@ def main():
         shortcuts("setForeignShortcutKeys", "(asa(ai))", CLOSE_WINDOW, close_window_keys)
 
 
-if "ROFI_RETV" in os.environ:
-    rofi_script(os.environ["ROFI_RETV"])
-else:
-    main()
+if __name__ == "__main__":
+    if "ROFI_RETV" in os.environ:
+        rofi_script(os.environ["ROFI_RETV"])
+    else:
+        main()
