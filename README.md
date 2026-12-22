@@ -40,6 +40,8 @@ To change the key later, run `./set-shortcut`, or use System Settings > Shortcut
 Your app keeps the keyboard when the picker opens, so its text cursor stays visible. **Click the search bar to search.**
 While you type there, the picker draws a blue text cursor in your app, where the emoji will go.
 Opening another category clears the search.
+You can search in English and in the language of your current keyboard layout: with a Romanian layout, both `dog` and
+`câine` (or `caine`) find 🐶. The words come from KDE's own emoji picker, and nothing you type leaves your computer.
 A search covers the open tab. The first tab (🔍) holds every emoji, with your last 16 on top.
 
 ## Logitech G910 G-keys
@@ -59,6 +61,7 @@ can quit before it gets access to the keyboard again. To change the G-key later,
   `QT_IM_MODULE` is set (often to `fcitx` or `ibus`). To fix that and keep the input method, put
   `QT_IM_MODULES="wayland;fcitx"` in `~/.config/environment.d/emoji-picker.conf`, log out and back in, and select the
   input method in System Settings > Virtual Keyboard. Qt 5 apps ignore this setting.
+- Searching in your layout's language matches words and parts of words, not sentences.
 - **Security:** access to `/dev/uinput` lets any program you run simulate key presses.
 - The picker pastes with Shift+Insert, so each emoji replaces what was on your clipboard. If an app ignores
   Shift+Insert, paste with Ctrl+V.
@@ -82,7 +85,8 @@ If you used a G-key, also remove its entry from `~/.config/g910-gkeys/config.jso
 
 ## Test
 
-`python test_set_shortcut.py` checks how shortcut names are read, and `python test_emoji_picker.py` what each tab lists.
+`python test_set_shortcut.py` checks how shortcut names are read, and `python test_emoji_picker.py` what each tab lists
+and which languages a keyboard layout searches.
 
 ## License
 

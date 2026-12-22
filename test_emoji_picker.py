@@ -1,5 +1,6 @@
 """Run with: python test_emoji_picker.py"""
 import os
+import subprocess
 import tempfile
 from importlib.machinery import SourceFileLoader
 
@@ -44,7 +45,7 @@ for caret, expected in {
         "DP-1 1900 200 220 1920 1080": "x-offset: 1472px; y-offset: 228px;",  # right edge
         "DP-1 300 400 420 1280 720": "x-offset: 300px; y-offset: 214px;"}.items():  # no room at all
     screen, theme = picker.place(caret)
-    assert screen == "DP-1" and expected in theme and "hide-cursor-on-empty" in theme, theme
+    assert screen == "DP-1" and expected in theme, theme
 
 with tempfile.TemporaryDirectory() as folder:
     picker.RECENT_FILE = os.path.join(folder, "new", "recent")
@@ -52,4 +53,33 @@ with tempfile.TemporaryDirectory() as folder:
     for emoji in "abcdefghijklmnopqrsa":
         picker.save_recent(emoji)
     assert picker.read_recent() == list("asrqponmlkjihgfe")
+assert picker.layout_languages("us", "English (US)") == []
+assert picker.layout_languages("ro", "Romanian (standard)") == ["ro"]
+assert picker.layout_languages("ch", "French (Switzerland)") == ["fr"]
+assert picker.layout_languages("no such layout", "") == []
+assert "câine" in picker.read_words("ro")["🐶"]
+
+
+
+def run_script(retv, data="0 -1 ", picked=None):
+    """Return what the script mode prints: its options, and the emojis it lists."""
+    with tempfile.NamedTemporaryFile("w+") as pipe, tempfile.NamedTemporaryFile("w", suffix=".tsv") as words:
+        words.write("🐶\tcâine\n")
+        words.flush()
+        env = {**os.environ, "ROFI_RETV": str(retv), "ROFI_DATA": data, "EMOJI_PIPE": pipe.name,
+               "EMOJI_WORDS": words.name, "EMOJI_RECENT": "", **({"ROFI_INFO": picked} if picked else {})}
+        output = subprocess.run(["./emoji-picker"], env=env, capture_output=True, text=True, check=True).stdout
+    lines = output.splitlines()
+    options = dict(line[1:].split("\x1f", 1) for line in lines if line.startswith("\0"))
+    return options, [line for line in lines if not line.startswith("\0")]
+
+
+# a tab click keeps the list until the picker has cleared the search
+everything = run_script(0)[1]
+assert any("🐶" in row and "câine" in row for row in everything)
+options, rows = run_script(picker.TAB_CLICKS + 1)
+assert options["data"] == "0 1 " and len(rows) == len(everything)
+options, rows = run_script(picker.OPEN_TAB, options["data"])
+assert options["data"] == "1 -1 " and options["new-selection"] == "0" and len(rows) < len(everything)
+
 print("ok")

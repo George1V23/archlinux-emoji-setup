@@ -10,10 +10,14 @@ import os
 
 if "ROFI_RETV" not in os.environ:  # rofi waits for its script mode at every click: keep that fast
     import fcntl
+    import json
     import signal
+    import struct
     import subprocess
     import tempfile
     import time
+    import xml.etree.ElementTree as ElementTree
+    import zlib
 
 # ROFI_RETV values, see the bindings passed to rofi
 LEFT_CLICK = "1"
@@ -29,6 +33,8 @@ TABS = {ALL: None, "😀": "Smileys & Emotion", "👋": "People & Body", "🐻":
 TAB_LIST = list(TABS)
 NEXT_TAB = TAB_CLICKS + len(TABS)
 PREVIOUS_TAB = NEXT_TAB + 1
+REFRESH = PREVIOUS_TAB + 1
+OPEN_TAB = REFRESH + 1
 SKIN_TONE_MARKS = set("🏻🏼🏽🏾🏿")
 COLUMNS = 8
 PAGE = 7 * COLUMNS
@@ -117,21 +123,28 @@ def rofi_script(retv):
     for option in ("use-hot-keys", "keep-selection", "keep-filter"):
         print(f"\0{option}\x1ftrue")
 
-    # The open tab and the emoji whose skin tones are open, as printed below.
-    index, _, toned = os.environ.get("ROFI_DATA", "0").partition(" ")
-    index = int(index)
-    if int(retv) >= TAB_CLICKS:
-        step = {NEXT_TAB: index + 1, PREVIOUS_TAB: index - 1}
-        index = step.get(int(retv), int(retv) - TAB_CLICKS) % len(TABS)
-        toned = ""
-        print("\0new-selection\x1f0")
+    # The open tab, the tab to open next (-1: none) and the emoji whose skin tones are open, as printed below.
+    index, next_index, toned = os.environ.get("ROFI_DATA", "0 -1 ").split(" ")
+    index, next_index = int(index), int(next_index)
+    if TAB_CLICKS <= int(retv) < REFRESH:
+        # rofi crashes when a searched list gets shorter: let the picker clear the search first, then send OPEN_TAB
+        current = index if next_index < 0 else next_index
+        step = {NEXT_TAB: current + 1, PREVIOUS_TAB: current - 1}
+        next_index = step.get(int(retv), int(retv) - TAB_CLICKS) % len(TABS)
         with open(os.environ["EMOJI_PIPE"], "w") as pipe:
-            pipe.write("\n")  # no emoji: clear the search
+            pipe.write("\n")  # no emoji: the tab changes
+    elif int(retv) == OPEN_TAB and next_index >= 0:
+        index, next_index, toned = next_index, -1, ""
+        print("\0new-selection\x1f0")
     print(f"\0theme\x1f{TAB_BUTTONS} {{ background-color: transparent; }} "
-          f"button-tab{index} {{ background-color: #48484a; }}")
+          f"button-tab{index if next_index < 0 else next_index} {{ background-color: #48484a; }} "
+          # the app has the keyboard at the start and after a pick, so the text cursor belongs there
+          f"entry {{ cursor-color: {'transparent' if retv in ('0', LEFT_CLICK) else '#e8e8ed'}; }}")
 
     with open("/usr/share/rofi-emoji/all_emojis.txt") as emojis:
         all_rows = read_emojis(emojis)
+    with open(os.environ["EMOJI_WORDS"]) as file:
+        words = dict(line.rstrip("\n").split("\t") for line in file)
     rows = list_tab(all_rows, TAB_LIST[index], os.environ["EMOJI_RECENT"].split())
     tones = list_tones(all_rows, toned) if toned else []
     if retv == RIGHT_CLICK and picked:
@@ -142,14 +155,57 @@ def rofi_script(retv):
             toned = picked if len(tones) > 1 else ""
     if toned:
         rows = open_tones(rows, toned, tones)
-    print(f"\0data\x1f{index} {toned}")
+    print(f"\0data\x1f{index} {next_index} {toned}")
     for row in rows:
         emoji, group, subgroup, name, keywords = row
         # active gives the open skin tones their background, permanent shows them whatever the search is
         options = "\x1factive\x1ftrue\x1fpermanent\x1ftrue" if toned and row in tones else ""
         # rofi draws an icon that starts with <span as text
         print(f"{name.capitalize()}\0icon\x1f<span>{emoji}</span>\x1finfo\x1f{emoji}"
-              f"\x1fmeta\x1f{keywords} @{group} #{subgroup}{options}")
+              f"\x1fmeta\x1f{keywords} @{group} #{subgroup} {words.get(emoji.replace(chr(0xfe0f), ''), '')}{options}")
+
+
+def layout_languages(layout, description):
+    """Return the languages of a keyboard layout that KDE has emoji names for, none for an English layout."""
+    layouts = ElementTree.parse("/usr/share/X11/xkb/rules/evdev.xml").getroot().iter("layout")
+    entry = next((entry for entry in layouts if entry.findtext("configItem/name") == layout), None)
+    if entry is None:
+        return []
+    variant = next((variant for variant in entry.iter("variant")
+                    if variant.findtext("configItem/description") == description), entry)
+    path = "configItem/languageList/iso639Id"
+    codes = [code.text for code in variant.findall(path) or entry.findall(path)]
+    if "eng" in codes:
+        return []
+    with open("/usr/share/iso-codes/json/iso_639-3.json") as file:
+        short = {language["alpha_3"]: language.get("alpha_2") for language in json.load(file)["639-3"]}
+    # shortcut: no regional files such as pt_PT or sr_Latn, map the variants to them if someone misses their words
+    languages = [short.get(code) or code for code in codes]
+    return [language for language in languages if os.path.exists(f"/usr/share/plasma/emoji/{language}.dict")]
+
+
+def read_words(language):
+    """Return {emoji: its name and keywords in a language}, from the list of KDE's own emoji picker."""
+    with open(f"/usr/share/plasma/emoji/{language}.dict", "rb") as file:
+        data = zlib.decompress(file.read()[4:])  # Qt puts the size first
+    position = 0
+
+    def number():
+        nonlocal position
+        position += 4
+        return struct.unpack_from("<I", data, position - 4)[0]
+
+    def text():
+        nonlocal position
+        start = position + 4
+        position = start + number()
+        return data[start:position].decode()
+
+    words = {}
+    for _ in range(number()):
+        emoji, name, _category = text(), text(), number()
+        words[emoji.replace("\ufe0f", "")] = " ".join([name] + [text() for _ in range(number())])
+    return words
 
 
 def place(caret):
@@ -163,9 +219,7 @@ def place(caret):
     if y + HEIGHT > screen_height:
         # shortcut: on a screen lower than about 1050px the picker can cover the cursor when neither side has room
         y = top - GAP - HEIGHT if top >= GAP + HEIGHT else max(0, screen_height - HEIGHT)
-    return screen, (f"window {{ location: northwest; anchor: northwest; x-offset: {x}px; y-offset: {y}px; }}\n"
-                    # until you search, the only text cursor is the one in the app
-                    "entry { hide-cursor-on-empty: true; }\n")
+    return screen, f"window {{ location: northwest; anchor: northwest; x-offset: {x}px; y-offset: {y}px; }}\n"
 
 
 def rofi_command(theme, screen=""):
@@ -183,12 +237,16 @@ def rofi_command(theme, screen=""):
             # the arrows move through the grid instead of the search text
             "-kb-move-char-back", "Control+b", "-kb-move-char-forward", "Control+f",
             "-kb-row-left", "Left", "-kb-row-right", "Right",
-            # The picker presses F24 to clear the search when the tab changes: rofi applies keep-filter one action late.
+            # The picker presses F24 to clear the search when the tab changes.
             # Control and Shift may still be down from switching the tab with them.
             "-kb-clear-line", "Control+w,F24,Control+F24,Control+Shift+F24",
             "-kb-mode-next", "", "-kb-mode-previous", "",
             f"-kb-custom-{NEXT_TAB - 9}", "Control+Tab",
             f"-kb-custom-{PREVIOUS_TAB - 9}", "Control+Shift+Tab,Control+ISO_Left_Tab",
+            # Pressed by the picker. The other keys may be down from switching the keyboard layout.
+            f"-kb-custom-{REFRESH - 9}", "F19,Control+F19,Super+F19,Alt+Super+F19,Alt+Shift+F19,Control+Shift+F19",
+            f"-kb-custom-{OPEN_TAB - 9}", "XF86Launch9,Control+XF86Launch9,Control+Shift+XF86Launch9",
+            "-normalize-match",  # accents are optional
             *(["-m", screen] if screen else []),
             "-theme", theme]
 
@@ -304,6 +362,35 @@ def main():
             focus_app()
         else:
             show_caret(is_rofi)
+            if is_rofi:
+                refresh_soon()  # shows the search bar's text cursor
+
+    def refresh_soon():
+        # Wait for the click that may have caused this. Idle priority: on_call runs first if the app got the focus back.
+        GLib.timeout_add(100, refresh, priority=GLib.PRIORITY_DEFAULT_IDLE)
+
+    def refresh():
+        if searching:
+            keyboard.emit_click(uinput.KEY_F19)
+
+    def write_words(*_signal):
+        """Save the emoji names in the language of the current keyboard layout, for the script mode."""
+        words = {}
+        try:
+            def layouts(method):
+                return bus.call_sync("org.kde.keyboard", "/Layouts", "org.kde.KeyboardLayouts", method,
+                                     None, None, 0, 2000).unpack()[0]
+            layout, _, description = layouts("getLayoutsList")[layouts("getLayout")]
+            for language in layout_languages(layout, description):
+                for emoji, text in read_words(language).items():
+                    words[emoji] = f"{words.get(emoji, '')} {text}"
+        except (GLib.Error, OSError, IndexError) as error:
+            print("Searching in English only:", error)
+        words_file.seek(0)
+        words_file.truncate()
+        words_file.writelines(f"{emoji}\t{text}\n" for emoji, text in words.items())
+        words_file.flush()
+        refresh_soon()
 
     def show_caret(visible):
         nonlocal caret_shown
@@ -342,6 +429,7 @@ def main():
                 save_recent(emoji)
             else:
                 keyboard.emit_click(uinput.KEY_F24)
+                keyboard.emit_click(uinput.KEY_F18)  # XF86Launch9
         return True
 
     def follow_caret(position):
@@ -377,10 +465,14 @@ def main():
             script.write(KWIN_SCRIPT % (bus.get_unique_name(), CLOSE_PICKER, bus.get_unique_name()))
             script.flush()
             run_script("loadScript", script.name, script_name)
-        keys = [uinput.KEY_LEFTSHIFT, uinput.KEY_INSERT, uinput.KEY_F24]
+        keys = [uinput.KEY_LEFTSHIFT, uinput.KEY_INSERT, uinput.KEY_F18, uinput.KEY_F19, uinput.KEY_F24]
         with uinput.Device(keys, name="emoji-picker") as keyboard, \
                 tempfile.NamedTemporaryFile("w", suffix=".rasi") as theme, \
+                tempfile.NamedTemporaryFile("w", suffix=".tsv") as words_file, \
                 tempfile.TemporaryDirectory() as caret_folder:
+            write_words()
+            bus.signal_subscribe("org.kde.keyboard", "org.kde.KeyboardLayouts", "layoutChanged", "/Layouts", None, 0,
+                                 write_words)
             read_fd, write_fd = os.pipe()
             screen, position = place(caret)
             theme.write(THEME + position)
@@ -388,7 +480,7 @@ def main():
             rofi = subprocess.Popen(
                 rofi_command(theme.name, screen),
                 # fixed while the picker is open, so the grid does not shift under the pointer
-                env={**os.environ, "EMOJI_RECENT": " ".join(read_recent()),
+                env={**os.environ, "EMOJI_RECENT": " ".join(read_recent()), "EMOJI_WORDS": words_file.name,
                      "EMOJI_PIPE": f"/proc/{os.getpid()}/fd/{write_fd}"})
             GLib.io_add_watch(read_fd, GLib.IO_IN, on_pick)
             GLib.timeout_add(100, check_rofi)
